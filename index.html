@@ -25,6 +25,8 @@
         .btn-warning { background-color: #e67e22; }
         .btn-danger { background-color: #dc3545; }
         .btn-sync { background-color: #6f42c1; }
+        .btn-google { background-color: #db4437; }
+        .btn-secondary { background-color: #6c757d; }
 
         .batch-box {
             background-color: #fff8e7;
@@ -48,6 +50,19 @@
             padding: 10px 15px;
             border-radius: 6px;
             margin-top: 15px;
+        }
+
+        .auth-status-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            background-color: #f8f9fa;
+            border: 1px solid #dee2e6;
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin-bottom: 12px;
+            font-size: 13px;
         }
 
         /* 顏色圖例說明標籤 */
@@ -184,6 +199,14 @@
     <!-- 操作面板 -->
     <div class="no-print">
         <h3 style="margin-top:0; color:#2c3e50;">📝 出勤紀錄管理系統</h3>
+
+        <!-- 🔐 Google 帳號登入與雲端同步狀態列 -->
+        <div class="auth-status-bar">
+            <span id="authStatusText">☁️ 雲端狀態：尚未登入（目前僅儲存於本機瀏覽器）</span>
+            <button type="button" id="googleLoginBtn" class="btn btn-google" onclick="loginWithGoogle()">🔑 使用 Google 帳號登入同步</button>
+            <button type="button" id="googleLogoutBtn" class="btn btn-secondary" style="display:none;" onclick="logoutGoogle()">登出</button>
+            <button type="button" id="manualSyncBtn" class="btn btn-sync" style="display:none;" onclick="syncAllLocalToCloud(true)">🔄 立即強制同步雲端</button>
+        </div>
         
         <!-- 基本設定區 -->
         <div class="form-row">
@@ -311,7 +334,7 @@
                     📥 匯入資料檔 (.json)
                     <input type="file" id="importFileInput" accept=".json" style="display:none;" onchange="importData(event)">
                 </label>
-                <span style="font-size:12px; color:#555;">（點擊匯出將直接下載備份檔，手機也能輕鬆儲存！）</span>
+                <span style="font-size:12px; color:#555;">（登入 Google 帳號後會自動雲端同步，也可隨時匯出/匯入 .json 備份）</span>
             </div>
         </div>
 
@@ -418,6 +441,21 @@
             return `attendance_${y}_${m}`;
         }
 
+        function getAllLocalAttendanceData() {
+            const allData = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key && key.startsWith('attendance_')) {
+                    try {
+                        allData[key] = JSON.parse(localStorage.getItem(key)) || {};
+                    } catch (e) {
+                        allData[key] = {};
+                    }
+                }
+            }
+            return allData;
+        }
+
         function toggleLeaveColumn() {
             const showLeave = document.getElementById('showLeaveColToggle').checked;
             const table = document.getElementById('attendanceTable');
@@ -474,6 +512,7 @@
             const weekNames = ["(日)", "(一)", "(二)", "(三)", "(四)", "(五)", "(六)"];
 
             const dateSelect = document.getElementById('selectDate');
+            const previousSelectedDate = dateSelect.value;
             dateSelect.innerHTML = '';
 
             const currentRecords = JSON.parse(localStorage.getItem(getStorageKey())) || {};
@@ -491,7 +530,9 @@
                 opt.value = dateKey;
                 opt.innerText = dateKey;
                 
-                if (isCurrentMonth && day === todayDay) {
+                if (previousSelectedDate && dateKey === previousSelectedDate) {
+                    opt.selected = true;
+                } else if (!previousSelectedDate && isCurrentMonth && day === todayDay) {
                     opt.selected = true;
                 }
 
@@ -697,6 +738,9 @@
             }
 
             localStorage.setItem(storageKey, JSON.stringify(currentRecords));
+            if (typeof window.saveMonthToCloud === 'function') {
+                window.saveMonthToCloud(storageKey, currentRecords);
+            }
             loadMonthData();
             alert("已成功完成全月平日的批次填寫！");
         }
@@ -796,27 +840,27 @@
             };
 
             localStorage.setItem(storageKey, JSON.stringify(currentRecords));
+            if (typeof window.saveMonthToCloud === 'function') {
+                window.saveMonthToCloud(storageKey, currentRecords);
+            }
             loadMonthData();
             alert("已成功更新單日紀錄！");
         }
 
         function clearMonthData() {
             if (!confirm("確定要清空【當月】的所有出勤與支出紀錄嗎？")) return;
-            localStorage.removeItem(getStorageKey());
+            const storageKey = getStorageKey();
+            localStorage.removeItem(storageKey);
+            if (typeof window.deleteMonthFromCloud === 'function') {
+                window.deleteMonthFromCloud(storageKey);
+            }
             loadMonthData();
             alert("已清空當月資料！");
         }
 
         // 📲 穩定可靠的手機/電腦相容匯出功能（使用 Blob 下載，不依賴安全性受限的 Share API）
         function exportData() {
-            const allData = {};
-            for (let i = 0; i < localStorage.length; i++) {
-                const key = localStorage.key(i);
-                if (key.startsWith('attendance_')) {
-                    allData[key] = JSON.parse(localStorage.getItem(key));
-                }
-            }
-
+            const allData = getAllLocalAttendanceData();
             const jsonString = JSON.stringify(allData, null, 2);
             const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8;' });
             const fileName = `attendance_backup_${new Date().toISOString().slice(0,10)}.json`;
@@ -842,12 +886,17 @@
                     for (const key in importedData) {
                         if (key.startsWith('attendance_')) {
                             localStorage.setItem(key, JSON.stringify(importedData[key]));
+                            if (typeof window.saveMonthToCloud === 'function') {
+                                window.saveMonthToCloud(key, importedData[key]);
+                            }
                         }
                     }
                     loadMonthData();
                     alert("資料成功匯入並同步！");
                 } catch (err) {
                     alert("匯入失敗：檔案格式錯誤！");
+                } finally {
+                    event.target.value = '';
                 }
             };
             reader.readAsText(file);
@@ -858,6 +907,214 @@
             initCurrentDate();
             loadMonthData();
         };
+    </script>
+
+    <!-- ☁️ Firebase Google 登入與 Firestore 跨裝置雙向同步模組 -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+        import {
+            getAuth,
+            GoogleAuthProvider,
+            signInWithPopup,
+            signInWithRedirect,
+            getRedirectResult,
+            signOut,
+            onAuthStateChanged
+        } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+        import {
+            getFirestore,
+            doc,
+            setDoc,
+            deleteDoc,
+            onSnapshot
+        } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyChua6Tudk8LIckZ7mn03RXnAT83BanzTY",
+            authDomain: "kent-workspace.firebaseapp.com",
+            databaseURL: "https://kent-workspace-default-rtdb.firebaseio.com",
+            projectId: "kent-workspace",
+            storageBucket: "kent-workspace.firebasestorage.app",
+            messagingSenderId: "309441104197",
+            appId: "1:309441104197:web:a386212205c7b14a69d62c",
+            measurementId: "G-G5DBDE2989"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+
+        let currentUser = null;
+        let unsubscribeMonths = null;
+        let isApplyingCloudSnapshot = false;
+
+        const statusEl = document.getElementById("authStatusText");
+        const loginBtn = document.getElementById("googleLoginBtn");
+        const logoutBtn = document.getElementById("googleLogoutBtn");
+        const syncBtn = document.getElementById("manualSyncBtn");
+
+        function updateAuthUI(user, extraMsg = "") {
+            if (user) {
+                const displayName = user.displayName || user.email || "Google 使用者";
+                statusEl.innerHTML = `✅ 已登入：<strong>${displayName}</strong>（跨裝置即時同步中${extraMsg ? "・" + extraMsg : ""}）`;
+                loginBtn.style.display = "none";
+                logoutBtn.style.display = "inline-block";
+                syncBtn.style.display = "inline-block";
+            } else {
+                statusEl.textContent = "☁️ 雲端狀態：尚未登入（目前僅儲存於本機瀏覽器）";
+                loginBtn.style.display = "inline-block";
+                logoutBtn.style.display = "none";
+                syncBtn.style.display = "none";
+            }
+        }
+
+        window.loginWithGoogle = async function () {
+            try {
+                await signInWithPopup(auth, provider);
+            } catch (err) {
+                if (
+                    err.code === "auth/popup-blocked" ||
+                    err.code === "auth/cancelled-popup-request" ||
+                    err.code === "auth/operation-not-supported-in-this-environment"
+                ) {
+                    await signInWithRedirect(auth, provider);
+                    return;
+                }
+                console.error("Google 登入失敗:", err);
+                alert("Google 登入失敗：" + (err.message || err.code || "請確認 Firebase 網域授權與 Google 登入設定"));
+            }
+        };
+
+        window.logoutGoogle = async function () {
+            try {
+                await signOut(auth);
+            } catch (err) {
+                console.error("登出失敗:", err);
+                alert("登出失敗，請稍後再試。");
+            }
+        };
+
+        window.saveMonthToCloud = async function (monthKey, recordsObj) {
+            if (!currentUser || isApplyingCloudSnapshot || !monthKey || !monthKey.startsWith("attendance_")) return;
+            try {
+                const docRef = doc(db, "users", currentUser.uid, "attendance_months", monthKey);
+                await setDoc(docRef, {
+                    monthKey: monthKey,
+                    records: recordsObj || {},
+                    updatedAt: new Date().toISOString()
+                });
+            } catch (err) {
+                console.error("寫入雲端失敗:", err);
+            }
+        };
+
+        window.deleteMonthFromCloud = async function (monthKey) {
+            if (!currentUser || isApplyingCloudSnapshot || !monthKey || !monthKey.startsWith("attendance_")) return;
+            try {
+                const docRef = doc(db, "users", currentUser.uid, "attendance_months", monthKey);
+                await deleteDoc(docRef);
+            } catch (err) {
+                console.error("刪除雲端月份資料失敗:", err);
+            }
+        };
+
+        window.syncAllLocalToCloud = async function (showAlert = false) {
+            if (!currentUser) {
+                if (showAlert) alert("請先登入 Google 帳號！");
+                return;
+            }
+            const localAll = getAllLocalAttendanceData();
+            const keys = Object.keys(localAll);
+            try {
+                for (const key of keys) {
+                    await window.saveMonthToCloud(key, localAll[key]);
+                }
+                const timeStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+                updateAuthUI(currentUser, `已於 ${timeStr} 同步`);
+                if (showAlert) alert(`已將本機 ${keys.length} 個月份的出勤紀錄同步至雲端！`);
+            } catch (err) {
+                console.error("批次同步失敗:", err);
+                if (showAlert) alert("同步失敗，請檢查網路連線或 Firestore 規則。");
+            }
+        };
+
+        function startCloudListener(user) {
+            if (unsubscribeMonths) {
+                unsubscribeMonths();
+                unsubscribeMonths = null;
+            }
+
+            const collectionRef = doc(db, "users", user.uid);
+            // 監聽 users/{uid}/attendance_months 子集合
+            import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js").then(({ collection }) => {
+                const monthsColRef = collection(db, "users", user.uid, "attendance_months");
+                let hasUploadedInitialLocal = false;
+
+                unsubscribeMonths = onSnapshot(monthsColRef, async (snapshot) => {
+                    isApplyingCloudSnapshot = true;
+                    try {
+                        if (snapshot.empty && !hasUploadedInitialLocal) {
+                            hasUploadedInitialLocal = true;
+                            const localData = getAllLocalAttendanceData();
+                            if (Object.keys(localData).length > 0) {
+                                for (const key of Object.keys(localData)) {
+                                    const docRef = doc(db, "users", user.uid, "attendance_months", key);
+                                    await setDoc(docRef, {
+                                        monthKey: key,
+                                        records: localData[key],
+                                        updatedAt: new Date().toISOString()
+                                    });
+                                }
+                            }
+                            return;
+                        }
+
+                        hasUploadedInitialLocal = true;
+                        snapshot.docChanges().forEach((change) => {
+                            const data = change.doc.data();
+                            const key = data.monthKey || change.doc.id;
+                            if (!key || !key.startsWith("attendance_")) return;
+
+                            if (change.type === "added" || change.type === "modified") {
+                                localStorage.setItem(key, JSON.stringify(data.records || {}));
+                            } else if (change.type === "removed") {
+                                localStorage.removeItem(key);
+                            }
+                        });
+
+                        if (typeof window.loadMonthData === "function") {
+                            window.loadMonthData();
+                        }
+                        const timeStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+                        updateAuthUI(user, `最新同步 ${timeStr}`);
+                    } catch (err) {
+                        console.error("雲端同步監聽處理失敗:", err);
+                    } finally {
+                        isApplyingCloudSnapshot = false;
+                    }
+                }, (err) => {
+                    console.error("Firestore 監聽錯誤:", err);
+                    updateAuthUI(user, "連線異常");
+                });
+            });
+        }
+
+        getRedirectResult(auth).catch((err) => {
+            console.error("Redirect 登入結果錯誤:", err);
+        });
+
+        onAuthStateChanged(auth, (user) => {
+            currentUser = user;
+            updateAuthUI(user);
+            if (user) {
+                startCloudListener(user);
+            } else if (unsubscribeMonths) {
+                unsubscribeMonths();
+                unsubscribeMonths = null;
+            }
+        });
     </script>
 </body>
 </html>
